@@ -3,6 +3,7 @@ const WORKER='https://misty-frost-9f0e.fujimaru703.workers.dev/';
 let schedule,lastFull=0;
 const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const id=s=>String(s??'').trim();function kind(s){if(!/^\d+$/.test(s))return '';const n=+s;return n>=417&&n<=422?'GN2':(n>=220&&n<=230||n>=305&&n<=343)?'N2':''}
+let predStatus="未取得";
 let gt,pred={counts:{},services:{}},live=[],selected='',markers=[],busy=false,archive=[],archiveDay='',session=new Map(),mapReady=false;
 const local=()=>new Intl.DateTimeFormat('ja-JP',{timeZone:'Europe/Lisbon',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date());
 function day(){const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Lisbon',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(x=>[x.type,x.value]));let d=new Date(Date.UTC(+p.year,+p.month-1,+p.day));if(+p.hour<2)d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10)}
@@ -11,7 +12,9 @@ let map;try{map=new maplibregl.Map({container:'map',style:'https://tiles.openfre
 async function json(url){const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(45000)});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
 function trip(v){const t=gt?.trips[v.tripId];return t&&String(t[0])===String(v.lineId)?t:null}
 function prediction(v,t){
- if(!v||!t)return {rows:[],reason:'現在便をGTFSと照合できないため予測不可'};
+ if(!v)return {rows:[],reason:'現在APIに車両なし'};
+ if(!t)return {rows:[],reason:'GTFS照合失敗：trip ID '+v.tripId+' / 系統 '+v.lineId+' / GTFS系統 '+(gt?.trips[v.tripId]?.[0]??'未登録')};
+ if(!Object.keys(pred.counts).length)return {rows:[],reason:'予測データ未取得：'+predStatus};
  const date=day(),key=date.replaceAll('-',''),wd=new Date(date+'T12:00:00Z').getUTCDay(),name=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][wd];
  const services=new Set(schedule.calendar.filter(c=>c.start_date<=key&&key<=c.end_date&&c[name]==='1').map(c=>c.service_id));
  for(const e of schedule.exceptions)if(e.date===key){if(e.exception_type==='1')services.add(e.service_id);else if(e.exception_type==='2')services.delete(e.service_id)}
@@ -21,7 +24,7 @@ function prediction(v,t){
  const raw=pred.counts[group+'|'+who+'|'+v.tripId]||[];
  const rows=raw.filter(([k,n])=>valid(k)&&n>=2);if(rows.length)return {rows,reason:label};
  }
- return {rows:[],reason:'同曜日区分・現行ダイヤで2回以上確認された次便なし'};
+ const raw=pred.counts[group+'|*|'+v.tripId]||[]; return {rows:[],reason:'trip ID '+v.tripId+' / '+group+' / 履歴候補 '+raw.length+'件 / 運行日一致 '+raw.filter(([k])=>valid(k)).length+'件 / 有効service '+[...services].join(',')+'（2回以上の候補なし）'};
 }
 function visible(){const q=$('search').value.trim().toLowerCase(),type=$('type').value;return live.filter(v=>(type==='all'||(type==='o405'&&!!kind(v.busId))||kind(v.busId)===type)&&(!q||v.busId.includes(q)||v.lineId.toLowerCase().includes(q)))}
 function select(v,pan=true){selected=v.busId;render();if(pan&&mapReady)map.easeTo({center:[v.lon,v.lat],zoom:Math.max(map.getZoom(),14)});}
@@ -53,4 +56,4 @@ async function fetchLive(){
 }
 async function refresh(){if(busy||!gt)return;busy=true;try{const d=day();if(d!==sessionDay){session.clear();sessionDay=d;previous.clear();first=true}const response=await fetchLive();const data=response.data;const unique=new Map();let target=0,bad=0;const sample=data.slice(0,8).map(r=>id(r.busId)||'(busIdなし)');for(const r of data){const v={busId:id(r.busId).replace(/^0+(?=\d)/,''),lineId:id(r.lineId),tripId:id(r.tripId),lat:Number(r.lat),lon:Number(r.lon),time:Number(r.time)};if(!v.busId)continue;if(kind(v.busId))target++;if(!Number.isFinite(v.lat)||!Number.isFinite(v.lon)||v.lat<40||v.lat>43||v.lon< -10||v.lon> -7){bad++;continue;}if(!unique.has(v.busId)||(v.time||0)>(unique.get(v.busId).time||0))unique.set(v.busId,v)}live=[...unique.values()].sort((a,b)=>Number(!!kind(b.busId))-Number(!!kind(a.busId))||a.busId.localeCompare(b.busId,undefined,{numeric:true}));const now=new Set(live.map(v=>v.busId));for(const v of live){const t=trip(v);if(v.tripId)session.set(v.busId+'|'+v.tripId,{vehicle:v.busId,trip_id:v.tripId,line_id:v.lineId,origin:t?.[1],destination:t?.[2],departure_time:t?.[3],arrival_time:t?.[4]});if(!first&&watched.has(v.busId)&&!previous.has(v.busId)&&'Notification'in window&&Notification.permission==='granted'){try{new Notification('Braga '+v.busId+' 出現',{body:v.lineId+'系統 '+(t?.[6]||'')})}catch{}}}previous=now;first=false;$('status').textContent=(response.errors.length?'一部取得失敗 ':'取得成功 ')+local();$('diagnostic').textContent=`対象系統: ${response.requested}/${schedule.routes.length}・成功: ${response.ok}・失敗: ${response.errors.length} ${response.full?"（全系統確認）":""} / API全車両レコード: ${data.length} / O405該当: ${target} / 座標不正: ${bad} / 表示可能: ${live.length} 台。取得車番例: ${sample.join(', ')||'なし'}`;render()}catch(e){$('status').textContent='取得失敗：'+e.message+'（前回位置を表示）';$('diagnostic').textContent='API接続失敗。ネットワーク・Worker URL・CORSを確認してください。';}finally{busy=false}}
 $('refresh').onclick=()=>{refresh();history()};$('search').oninput=render;$('type').onchange=render;$('fit').onclick=()=>{const vs=visible();if(!mapReady||!vs.length)return;const b=new maplibregl.LngLatBounds();vs.forEach(v=>b.extend([v.lon,v.lat]));map.fitBounds(b,{padding:55,maxZoom:15})};
-(async()=>{try{gt=await json('./gtfs.json');schedule=await json('./schedule.json');pred=await json('./predictions.json?v=1');await refresh();history();setInterval(()=>{if(!document.hidden)refresh()},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});setInterval(history,120000)}catch(e){$('status').textContent='初期化失敗：'+e.message;$('diagnostic').textContent='gtfs.json の配置とHTTPアクセスを確認してください。'}})();
+(async()=>{try{gt=await json('./gtfs.json');schedule=await json('./schedule.json');try{const x=await json('./predictions.json?v=diagnostic20261201');if(!x.counts||!x.services||!Object.keys(x.counts).length)throw Error('予測JSONの形式異常');pred=x;predStatus='読込成功 '+Object.keys(pred.counts).length.toLocaleString()+'件 / '+pred.days+'日';}catch(e){predStatus='読込失敗 '+e.message;} $('pred-status').textContent='予測データ：'+predStatus;await refresh();history();setInterval(()=>{if(!document.hidden)refresh()},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});setInterval(history,120000)}catch(e){$('status').textContent='初期化失敗：'+e.message;$('diagnostic').textContent='gtfs.json の配置とHTTPアクセスを確認してください。'}})();
