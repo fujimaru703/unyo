@@ -2,7 +2,7 @@
 const WORKER='https://misty-frost-9f0e.fujimaru703.workers.dev/';
 let schedule,lastFull=0;
 // 任意：既存GASをWebアプリ公開した場合の /exec URL。空ならブラウザ内記録のみ。
-const TODAY_API = '';
+const TODAY_API = 'https://script.google.com/macros/s/AKfycbyTPLnABEwc0PWRsaS3qCOKSdxYYejsI9FeiJWZpOFWmBVSmH2dKrJSXPaA6rl5hHp5zQ/exec';
 const STORAGE_KEY='braga-o405-day-v1';
 let endpointMarkers=[];
 let remembered=new Map();
